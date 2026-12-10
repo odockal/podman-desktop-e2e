@@ -1,14 +1,17 @@
 #!/bin/bash
 
 # Versions variables
-nodeVersion="v24.15.0"
-pnpmVersion="10"
+nodeVersion="v24.21.0"
+pnpmVersion="12"
 
 declare -a script_env_vars
 
 # Source common functions
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/unix/common/common.sh"
+
+# Ensure secrets are cleaned up also when the script exits early on an error
+trap cleanup_environment EXIT
 
 pdUrl=""
 pdPath=""
@@ -61,6 +64,8 @@ while [[ $# -gt 0 ]]; do
         --saveTraces) saveTraces="$2"; shift ;;
         --cleanMachine) cleanMachine="$2"; shift ;;
         --scriptPaths) scriptPaths="$2"; shift ;;
+        --nodeVersion) nodeVersion="$2"; shift ;;
+        --pnpmVersion) pnpmVersion="$2"; shift ;;
         *) ;;
     esac
     shift
@@ -115,11 +120,8 @@ export PNPM_STORE_DIR="$workingDir/.pnpm-store"
 export XDG_CONFIG_HOME="$workingDir/.config"
 export XDG_DATA_HOME="$workingDir/.local/share"
 
-# Specify the user profile directory
-userProfile="$HOME"
-
-# Specify the shared tools directory
-toolsInstallDir="$userProfile/tools"
+# Keep tool downloads alongside the checkout, off the small /home filesystem.
+toolsInstallDir="$workingDir/tools"
 
 # Output file for built podman desktop binary
 outputFile="binary-path.log"
@@ -219,7 +221,6 @@ if [ -z "$podmanPath" ]; then
             echo "Podman not found, installing from $podmanDownloadUrl..."
 
             # Download Podman
-            toolsInstallDir="$HOME/tools"
             mkdir -p "$toolsInstallDir"
             curl -o "$toolsInstallDir/podman-archive" -L "$podmanDownloadUrl"
 
@@ -375,7 +376,7 @@ if [[ "$extTests" -eq 1 ]] && [ -n "$podmanDesktopBinary" ] ; then
     echo "Running ext. tests and podman Desktop binary is specified, skipping checkout for podman-desktop"
 else
     echo "Checking out Podman Desktop repository"
-    clone_checkout "podman-desktop" $fork $branch
+    clone_checkout "podman-desktop" "$fork" "$branch"
     cd "$workingDir/podman-desktop"
     echo "Installing dependencies and storing pnpm run output in: $testsOutputLog"
     pnpm install --frozen-lockfile 2>&1 | tee -a $testsOutputLog
@@ -389,7 +390,7 @@ fi
 # Checkout extension's repository
 if [[ "$extTests" -eq 1 ]]; then
     echo "Checking out extension repository: $extRepo"
-    clone_checkout $extRepo $extFork $extBranch
+    clone_checkout "$extRepo" "$extFork" "$extBranch"
 fi
 
 # Execute the scripts
@@ -422,13 +423,7 @@ fi
 
 # Cleaning up, env vars - secrets
 echo "Cleaning the host"
-unset "${script_env_vars[@]}"
-
-# Remove secrets file
-if [ -f "$resourcesPath/$secretFile" ]; then
-    echo "Removing secrets file: $resourcesPath/$secretFile"
-    rm "$resourcesPath/$secretFile"
-fi
+cleanup_environment
 
 if (( cleanMachine == 1 )); then
     echo "Cleaning up podman"

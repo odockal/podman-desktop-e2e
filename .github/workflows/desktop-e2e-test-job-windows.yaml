@@ -35,10 +35,9 @@ on:
         type: 'string'
         required: true
       e2e_runner_version:
-        default: 'v0.1.1'
-        description: 'e2e-runner image tag on ghcr.io/podman-desktop/e2e-runner'
+        description: 'ghcr.io/podman-desktop/e2e-runner tag (blank = vars.E2E_RUNNER_VERSION, or type nightly)'
         type: 'string'
-        required: true
+        required: false
       mapt_params:
         description: |
           **Create instance(leave empty to use repo secrets/variables)**
@@ -73,7 +72,7 @@ jobs:
 
     - name: Fetch Podman version
       id: fetch-podman
-      uses: redhat-actions/podman-install/.github/actions/fetch-latest-podman-version-windows@aea6ff44f2a4a82da13d22061ce73443a125925d
+      uses: redhat-actions/podman-install/.github/actions/fetch-latest-podman-version-windows@9dae63d3196a33b7e35516387f5adb6a409bdff3
       with:
         version_input: ${{ steps.extract-version.outputs.podman_version }}
         file_type: 'msi'
@@ -92,7 +91,7 @@ jobs:
          '{for (i=1; i<=NF; i++) {split($i, kv, "="); print "EXT_"kv[1]"="kv[2]}}' >> $GITHUB_ENV
         echo "${{ github.event.inputs.pd_repo_options }}" | awk -F ',' \
         '{for (i=1; i<=NF; i++) {split($i, kv, "="); print "PD_"kv[1]"="kv[2]}}' >> $GITHUB_ENV
-        echo "E2E_RUNNER_VERSION=${{ github.event.inputs.e2e_runner_version || 'v0.1.1' }}" >> $GITHUB_ENV
+        echo "E2E_RUNNER_VERSION=${{ github.event.inputs.e2e_runner_version || vars.E2E_RUNNER_VERSION }}" >> $GITHUB_ENV
         
         # For mapt_params, use repo variables directly if input is empty
         if [ -n "${{ github.event.inputs.mapt_params }}" ]; then
@@ -160,7 +159,7 @@ jobs:
         arm-client-secret: ${{ secrets.ARM_CLIENT_SECRET }}
 
     - name: Publish Test Report
-      uses: mikepenz/action-junit-report@d9f48fc87bc235f7e214acf696ca5abc0a986f16 # v6.4.2
+      uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
       if: always() # always run even if the previous step fails
       with:
         fail_on_failure: true
@@ -171,7 +170,7 @@ jobs:
         report_paths: '**/*results.xml'
 
     - name: Upload test artifacts
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: always()
       with:
         name: win-${{ matrix.windows-version }}-debug

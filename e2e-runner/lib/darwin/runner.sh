@@ -5,15 +5,36 @@
 ###################################
 
 # Versions variables
-nodeVersion="v24.15.0"
+nodeVersion="v24.21.0"
 gitVersion="2.42.0"
-pnpmVersion="10"
+pnpmVersion="12"
 
 declare -a script_env_vars
 
 # Source common functions
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/unix/common/common.sh"
+
+# Set by the pre-test cleanup when cleanMachine is 1, so that the podman machines
+# are reset once more at the end of the run, also when it exits early on an error
+machineResetPending=0
+
+reset_podman_machines() {
+    if (( machineResetPending == 1 )); then
+        echo "Cleaning up the podman machines"
+        podman machine reset -f
+        machineResetPending=0
+    fi
+}
+
+cleanup_on_exit() {
+    cleanup_environment
+    reset_podman_machines
+}
+
+# Ensure secrets and podman machines are cleaned up also when the script exits
+# early on an error
+trap cleanup_on_exit EXIT
 
 pdUrl=""
 pdPath=""
@@ -72,6 +93,8 @@ while [[ $# -gt 0 ]]; do
         --podmanDownloadUrl) podmanDownloadUrl="$2"; shift ;;
         --resignApp) resignApp="$2"; shift ;;
         --debugScript) debugScript="$2"; shift ;;
+        --nodeVersion) nodeVersion="$2"; shift ;;
+        --pnpmVersion) pnpmVersion="$2"; shift ;;
         *) ;;
     esac
     shift
@@ -110,6 +133,8 @@ if [ "$debugScript" == "1" ]; then
     echo "podmanDownloadUrl=$podmanDownloadUrl"
     echo "resignApp=$resignApp"
     echo "debugScript=$debugScript"
+    echo "nodeVersion=$nodeVersion"
+    echo "pnpmVersion=$pnpmVersion"
 fi
 
 echo "Reading envVars in script: '$envVars'"
@@ -322,6 +347,7 @@ if (( cleanMachine == 1 )); then
     # remove old podman system connections from user space
     rm -rf ~/.config/containers/podman-connections.json*
     rm -rf ~/.config/containers/podman
+    machineResetPending=1
     # Detach any stale DMG volumes from previous runs
     for vol in "/Volumes/${appName}"*; do
         if [ -d "$vol" ]; then
@@ -478,7 +504,7 @@ fi
 # Checkout extension's repository
 if [[ "$extTests" -eq 1 ]]; then
     echo "Checking out extension repository: $extRepo"
-    clone_checkout $extRepo $extFork $extBranch
+    clone_checkout "$extRepo" "$extFork" "$extBranch"
 fi
 
 # Execute the scripts
@@ -519,18 +545,8 @@ fi
 
 # Cleaning up, env vars - secrets
 echo "Cleaning the host"
-unset "${script_env_vars[@]}"
-
-# Remove secrets file
-if [ -f "$resourcesPath/$secretFile" ]; then
-    echo "Removing secrets file: $resourcesPath/$secretFile"
-    rm "$resourcesPath/$secretFile"
-fi
-
-if (( cleanMachine == 1 )); then
-    echo "Cleaning up the podman machines"
-    podman machine reset -f
-fi
+cleanup_environment
+reset_podman_machines
 
 if [ -n "$podmanDesktopBinary" ]; then
     # removing installed app

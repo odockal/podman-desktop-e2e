@@ -54,7 +54,11 @@ param(
     [Parameter(HelpMessage = 'Install WSL on Windows, default is 0/false')]
     $installWSL = '0',
     [Parameter(HelpMessage = 'Print all script parameters, default is 0/false')]
-    $debugScript = '0'
+    $debugScript = '0',
+    [Parameter(HelpMessage = 'Node.js version to install (e.g. v24.21.0)')]
+    [string]$nodeVersion = "v24.21.0",
+    [Parameter(HelpMessage = 'pnpm version to install (e.g. 12)')]
+    [string]$pnpmVersion = "12"
 )
 
 # Map display name to installation slug
@@ -70,9 +74,7 @@ if ($appNameSlugMap.ContainsKey($appName)) {
 }
 
 # Program Versions
-$nodejsLatestVersion = "v24.15.0"
 $gitVersion = '2.42.0.2'
-$pnpmVersion = '10'
 
 $global:scriptEnvVars = @()
 $global:envVarDefs = @()
@@ -112,6 +114,8 @@ if ($debugScript -eq "1") {
     Write-Host "podmanDownloadUrl=$podmanDownloadUrl"
     Write-Host "installWSL=$installWSL"
     Write-Host "debugScript=$debugScript"
+    Write-Host "nodeVersion=$nodeVersion"
+    Write-Host "pnpmVersion=$pnpmVersion"
 }
 
 # Execution beginning
@@ -158,7 +162,12 @@ if ([string]::IsNullOrWhiteSpace($pdPath))
     if (-not [string]::IsNullOrWhiteSpace($pdUrl)) {
         # set binary path
         if ($pdUrl.Contains('setup')) {
-            Download-App('pd-setup.exe')
+            try {
+                Download-App('pd-setup.exe')
+            } catch {
+                Cleanup-Environment
+                throw
+            }
             write-host "Installing $appName from setup.exe file..."
             Start-Process -Wait -FilePath "$workingDir\pd-setup.exe" -ArgumentList "/S" -PassThru
             $localAppDataPrograms="$env:LOCALAPPDATA\Programs"
@@ -172,6 +181,7 @@ if ([string]::IsNullOrWhiteSpace($pdPath))
                     write-host "$appName installation path: $pdLocalAppData"
                 } else {
                     write-host "$appName installation path is missing..."
+                    Cleanup-Environment
                     exit 1
                 }
             }
@@ -185,10 +195,16 @@ if ([string]::IsNullOrWhiteSpace($pdPath))
             } else {
                 write-host "$appName binary is missing..."
                 ls $pdLocalAppData
+                Cleanup-Environment
                 exit 1
             }
         } else {
-            Download-App('pd.exe')
+            try {
+                Download-App('pd.exe')
+            } catch {
+                Cleanup-Environment
+                throw
+            }
             write-host "Only a binary is available from url..."
             $podmanDesktopBinary="$workingDir\pd.exe"
         }
@@ -224,13 +240,13 @@ if (-not (Test-Path -Path "$toolsInstallDir\vc_redist.x64.exe" -PathType Contain
 if (-not (Command-Exists "node -v")) {
     # Download and install the latest version of Node.js
     write-host "Installing node"
-    # $nodejsLatestVersion = (Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' | Sort-Object -Property version -Descending)[0].version
-    if (-not (Test-Path -Path "$toolsInstallDir\node-$nodejsLatestVersion-win-x64" -PathType Container)) {
-        Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodejsLatestVersion/node-$nodejsLatestVersion-win-x64.zip" -OutFile "$toolsInstallDir\nodejs.zip"
+    # $nodeVersion = (Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' | Sort-Object -Property version -Descending)[0].version
+    if (-not (Test-Path -Path "$toolsInstallDir\node-$nodeVersion-win-x64" -PathType Container)) {
+        Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVersion/node-$nodeVersion-win-x64.zip" -OutFile "$toolsInstallDir\nodejs.zip"
         Expand-Archive -Path "$toolsInstallDir\nodejs.zip" -DestinationPath $toolsInstallDir
     }
     # we need to set node for local access in actually running script
-    $nodePath = "$toolsInstallDir\node-$nodejsLatestVersion-win-x64\"
+    $nodePath = "$toolsInstallDir\node-$nodeVersion-win-x64\"
     $env:Path += ";$nodePath"
     # Setting node to be available for the machine scope
     # requires admin access
@@ -461,18 +477,34 @@ if ($initialize -eq "1") {
 
 
 # checkout repository
-Clone-Checkout $repo $fork $branch $gitProviderUrl
+# Clean up secrets and re-throw when a checkout fails, so the run stops with
+# the original error instead of cascading into confusing pnpm errors
+try {
+    Clone-Checkout $repo $fork $branch $gitProviderUrl
 
-if ($extTests -eq "1") {
-    Clone-Checkout $extRepo $extFork $extBranch $gitProviderUrl
+    if ($extTests -eq "1") {
+        Clone-Checkout $extRepo $extFork $extBranch $gitProviderUrl
+    }
+} catch {
+    Cleanup-Environment
+    throw
 }
 
 # pnpm INSTALL AND TEST PART
+# The directory checkout must be kept here so that Execute-scripts can find the scripts on expected path
+# Also required for running scripts with hyperv in individual process
 $thisDir="$workingDir\$repo"
 cd $thisDir
 
+# Expose the target folder to the executed scripts (it is only a runner.ps1
+# parameter otherwise, not an environment variable on the Windows host).
+$env:TARGET_FOLDER = $workingDir
+
 # Execute the arbitrary code from external source
 Execute-Scripts
+
+# Safeguard that directory did not change
+write-host "Actual directory $(pwd)"
 
 write-host "Installing dependencies of $repo"
 pnpm install --frozen-lockfile 2>&1 | Tee-Object -FilePath 'output.log' -Append
@@ -523,25 +555,28 @@ if ($extTests -eq "1") {
 }
 
 # Cleaning up (secrets, env. vars.)
-write-host "Purge env vars: $scriptEnvVars"
-foreach ($var in $scriptEnvVars) {
-    Remove-Item -Path "env:\$var"
-}
-if ($secretFile) {
-    Write-Host "Remove secrets file $resourcesPath\$secretFile from the target"
-    Remove-Item -Path "$resourcesPath\$secretFile"
-}
+Cleanup-Environment
 
-# Cleaning up executables
-$exeNames = @("docker-compose", "kubectl", "kind", "minikube", "crc") 
-Write-host "Clean up executables: $exeNames"
+# Cleaning up executables (best effort, must never fail the run)
+$exeNames = @("docker-compose", "kubectl", "kind", "minikube", "crc")
+Write-Host "Clean up executables: $exeNames"
 foreach ($executable in $exeNames) {
-    if(Command-Exists $executable) {
-        Write-host "Removing $executable from path"
-        $exePath = (Get-Command $executable).Source
-        Remove-Item -Path $exePath
-    } else {
-        Write-host "$executable not found, nothing to remove."
+    # Only match applications, so an alias or function (e.g. curl in Windows PowerShell 5.1) is never picked up
+    $cmd = Get-Command $executable -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd) {
+        Write-Host "$executable not found, nothing to remove."
+        continue
+    }
+    $exePath = $cmd.Source
+    Write-Host "Removing $executable from $exePath"
+    try {
+        Remove-Item -LiteralPath $exePath -Force -ErrorAction Stop
+    } catch {
+        # Handled on purpose: a failure here (e.g. crc.exe installed by an MSI under
+        # Program Files, which the non-admin user cannot delete) must not write to the
+        # error stream, as that would make the whole script exit non-zero and trigger
+        # a full re-run of the suite in the runner image.
+        Write-Warning "Could not remove $executable at ${exePath}: $($_.Exception.Message)"
     }
 }
 
